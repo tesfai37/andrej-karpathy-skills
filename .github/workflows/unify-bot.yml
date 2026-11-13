@@ -1,0 +1,35 @@
+# Runs the Unify bot's lint and offline checks on every push that touches it.
+# The same two commands are in unify-bot/CLAUDE.md, so a red run here can be
+# reproduced locally in a couple of seconds.
+name: unify-bot
+
+on:
+  push:
+    paths:
+      - "unify-bot/**"
+      - ".github/workflows/unify-bot.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Lint and checks (Python ${{ matrix.python }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.12", "3.13"]   # 3.12 is what the Dockerfile runs
+    defaults:
+      run:
+        working-directory: unify-bot
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: unify-bot/requirements*.txt
+      - run: python -m pip install -r requirements-dev.txt
+      - run: python -m pyflakes unify tools tests main.py
+      - run: python tests/smoke.py -q
