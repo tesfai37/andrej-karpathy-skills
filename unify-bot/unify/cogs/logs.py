@@ -96,13 +96,16 @@ class Logs(commands.Cog):
     # ------------------------------------------------------------------ loop
     @tasks.loop(minutes=1)
     async def tick(self):
-        try:
-            await self.flush_activity()
-            await self.maybe_brief()
-            await self.maybe_prune()
-            await self.maybe_backup()
-        except Exception:
-            log.exception("log housekeeping failed")
+        # Each chore on its own, so one that keeps failing can't starve the others.
+        # Nothing escapes: a background loop that raises stops for good.
+        for name, chore in (("the activity digest", self.flush_activity),
+                            ("the morning briefing", self.maybe_brief),
+                            ("tidying old log entries", self.maybe_prune),
+                            ("the daily backup", self.maybe_backup)):
+            try:
+                await chore()
+            except Exception as exc:
+                await self.bot.errors.report(name, exc)
 
     @tick.before_loop
     async def before(self):

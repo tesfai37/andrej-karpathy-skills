@@ -10,6 +10,11 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
+# The share of instant recordings that come back to an officer as a spot check.
+# It lives here, not in the cog that uses it, because cogs are re-imported each
+# time they are loaded and anything set on them from outside is lost.
+SPOT_CHECK_RATE = 1 / 20
+
 # Roles a member can hold achievements under.
 ROLES = ("tank", "healer", "dps")
 ALL_ROLES = ROLES + ("account",)

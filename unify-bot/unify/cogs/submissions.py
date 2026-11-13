@@ -30,7 +30,7 @@ from dataclasses import dataclass, field
 import discord
 from discord.ext import commands
 
-from .. import embeds, parsing, reviews, store
+from .. import config, embeds, parsing, reviews, store, views
 from ..checks import member_is_recorder, user_is_admin
 from ..config import ROLE_EMOJI, ROLE_LABEL
 from .mapping import MapRoleView
@@ -38,10 +38,9 @@ from .oldcommands import translate
 from .reviewqueue import copy_of, post_card, usable_proof
 
 JUMP_RE = re.compile(r"/channels/(\d+)/(\d+)/(\d+)")
-SPOT_CHECK_RATE = 1 / 20      # share of instant recordings an officer looks at afterwards
 
 
-class FixMappingView(discord.ui.View):
+class FixMappingView(views.SafeView):
     """Offered when a post mentions a role the bot doesn't recognise."""
 
     def __init__(self, bot, role_ids: list[int]):
@@ -95,7 +94,26 @@ class Submissions(commands.Cog):
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message):
         if await self.watched(message):
+            await self.read(message)
+
+    async def read(self, message: discord.Message) -> None:
+        """handle(), with the promise kept even when the bot itself breaks: the
+        poster and the officers both hear, so a post is never silently lost."""
+        try:
             await self.handle(message)
+        except Exception as exc:
+            reported = await self.bot.errors.report("reading an achievement post", exc,
+                                                    message.author, message.jump_url)
+            try:
+                await message.add_reaction("⚠️")
+                await message.reply(embed=embeds.error(
+                    "I hit a problem reading this post, so it may be only partly recorded.\n"
+                    + ("The officers have been told and will sort it out, so please don't "
+                       f"repost it.\nReference `{reported.ref}`" if reported.told else
+                       "Please don't repost it. Tell an officer, and give them this "
+                       f"reference: `{reported.ref}`")), mention_author=False)
+            except discord.HTTPException:
+                pass
 
     @commands.Cog.listener()
     async def on_message_edit(self, before: discord.Message, after: discord.Message):
@@ -110,7 +128,7 @@ class Submissions(commands.Cog):
         await self.bot.db.run(
             "UPDATE requests SET status = 'superseded', note = 'replaced by an edit' "
             "WHERE source_url = ? AND status = 'pending'", (after.jump_url,))
-        await self.handle(after)
+        await self.read(after)
 
     # ------------------------------------------------------------------ the flow
     async def handle(self, message: discord.Message) -> None:
@@ -205,7 +223,7 @@ class Submissions(commands.Cog):
                     note="; ".join(sorted(notes)))
 
         await self.report(message, parsed, out, proof, evidence)
-        if evidence and random.random() < SPOT_CHECK_RATE:
+        if evidence and random.random() < config.SPOT_CHECK_RATE:
             await self.spot_check(message, parsed, proof, out, raised, evidence)
 
     @staticmethod
@@ -462,7 +480,7 @@ class Submissions(commands.Cog):
             await self.bot.db.run(
                 "UPDATE requests SET status = 'superseded', note = 'read again once the "
                 "role was mapped' WHERE id = ?", (row["id"],))
-            await self.handle(message)
+            await self.read(message)
             replayed += 1
         return replayed
 

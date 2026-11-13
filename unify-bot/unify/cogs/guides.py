@@ -39,7 +39,7 @@ async def category_autocomplete(interaction: discord.Interaction, current: str):
     return [app_commands.Choice(name=r[0], value=r[0]) for r in rows]
 
 
-class BodyModal(discord.ui.Modal):
+class BodyModal(views.SafeModal):
     """Multi-line text needs a modal - a slash option can't hold a CP build."""
 
     body = discord.ui.TextInput(label="Text", style=discord.TextStyle.paragraph,

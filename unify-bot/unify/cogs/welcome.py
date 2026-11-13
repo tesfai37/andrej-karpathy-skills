@@ -4,12 +4,12 @@ from __future__ import annotations
 import discord
 from discord.ext import commands
 
-from .. import embeds, store
+from .. import embeds, store, views
 
 CLAIM_ID = "unify:claim"
 
 
-class ClaimModal(discord.ui.Modal, title="Claim my gamertag"):
+class ClaimModal(views.SafeModal, title="Claim my gamertag"):
     """The same claim as /register, for people who've never typed a slash command."""
 
     gamertag = discord.ui.Label(
@@ -27,7 +27,7 @@ class ClaimModal(discord.ui.Modal, title="Claim my gamertag"):
             interaction, self.gamertag.component.value, files[0] if files else None)
 
 
-class ClaimView(discord.ui.View):
+class ClaimView(views.SafeView):
     """Persistent: the button keeps working on old welcome cards after a restart."""
 
     def __init__(self):

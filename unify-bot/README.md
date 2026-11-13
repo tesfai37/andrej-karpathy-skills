@@ -515,6 +515,8 @@ Start with `/status` — it names most of these for you.
 | "I don't know what @X means yet" | `/map role` on that role, or press the button in the message. |
 | "I couldn't tell who this is for" | `/member add` them, or `/member link` their gamertag to their Discord account. |
 | Wrong data got in | `/undo`. For something older, `/audit` to find the number, then `/undo 42`. |
+| The bot says *"Something went wrong on my side"* with a reference like `E-7F3A` | The officers' problems channel has a card with the same reference and a file attached. Pass that file to whoever maintains the bot. |
+| The bot stops as soon as it starts | Read the last lines it printed: a missing or rejected token and the two intents each get a plain-English fix. |
 | An achievement's name is wrong | `/achievement rename` — the seed names are a starting point, not gospel. |
 | *"that Discord account is already X"* | Two gamertags are pointing at one Discord account. Nothing was overwritten — decide which is right, then `/member rename` or `/member link`. |
 | An import skipped a column | It's listed in the preview under *Columns I'll ignore*. Add it with `/achievement new`, then import again. |
@@ -524,18 +526,31 @@ Start with `/status` — it names most of these for you.
 ## Checking it still works after a change
 
 ```bash
-python tests/smoke.py
+pip install -r requirements-dev.txt        # once
+python -m pyflakes unify tools tests main.py
+python tests/smoke.py -q                   # every check, about 2 seconds
+python tests/smoke.py -k merge             # only the tests with "merge" in their name
 ```
 
-Builds the whole command tree and exercises prerequisite chains, message
-parsing and spreadsheet import offline — no Discord connection needed.
+No Discord connection or token is needed. The suite covers the whole command
+tree, the channel reader, the review queue, imports and exports, and the
+migration from the old bot's database, and it checks that this README and both
+guides only name commands and settings that exist. A
+test that crashes or hangs is reported as a failure and the rest still run. The
+same two commands run on every push.
+
+**Changing the code, or asking a coding agent to?** Start with
+[`CLAUDE.md`](CLAUDE.md): the rules the data depends on, where everything lives,
+and what to update when you add a command, a setting or a button.
 
 ## Layout
 
 ```
 main.py                  start here
+CLAUDE.md                for developers and coding agents: rules, map, how to add things
 unify/
   bot.py                 bot object, audit relay, error handling
+  errors.py              one path for anything that breaks: reference codes
   db.py                  schema + query helpers
   store.py               members, grants, scores, audit/undo
   parsing.py             reads an achievement post
@@ -547,4 +562,5 @@ unify/
 tools/migrate_legacy.py  old database.db -> new schema
 tools/verify_migration.py  proves the migration lost nothing
 tests/smoke.py           offline checks
+requirements-dev.txt     what the checks need, on top of requirements.txt
 ```

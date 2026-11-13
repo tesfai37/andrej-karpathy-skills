@@ -289,7 +289,7 @@ class CardRole(discord.ui.Select):
             view=ReviewCard(view.bot, with_role=reviews.needs_role(row)))
 
 
-class ReviewCard(discord.ui.View):
+class ReviewCard(views.SafeView):
     """Persistent: the buttons keep working after a restart."""
 
     def __init__(self, bot, with_role: bool = True):

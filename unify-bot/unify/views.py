@@ -10,7 +10,29 @@ from . import embeds, store
 from .config import ROLE_EMOJI, ROLE_LABEL, ROLES
 
 
-class OwnedView(discord.ui.View):
+class SafeView(discord.ui.View):
+    """The base for every view in the bot. A button or menu that breaks tells the
+    person and the officers, under one reference code (errors.py), where Discord
+    alone would show a bare "This interaction failed" and tell nobody. A test
+    holds every view to this, so a new one can't forget."""
+
+    async def on_error(self, interaction: discord.Interaction, error: Exception,
+                       item: discord.ui.Item) -> None:
+        label = getattr(item, "label", None) or getattr(item, "placeholder", None)
+        kind = "button" if isinstance(item, discord.ui.Button) else "menu"
+        await interaction.client.errors.interaction_failed(
+            interaction, error, f"the “{label}” {kind}" if label else f"a {kind}")
+
+
+class SafeModal(discord.ui.Modal):
+    """The same promise for every form."""
+
+    async def on_error(self, interaction: discord.Interaction, error: Exception) -> None:
+        await interaction.client.errors.interaction_failed(
+            interaction, error, f"the “{self.title}” form")
+
+
+class OwnedView(SafeView):
     """A view only the person who ran the command can drive."""
 
     def __init__(self, owner_id: int, timeout: float = 300):

@@ -2,7 +2,6 @@
 /config set key:report_day and key:report_hour."""
 from __future__ import annotations
 
-import logging
 from datetime import datetime, timezone
 
 import discord
@@ -10,7 +9,6 @@ from discord.ext import commands, tasks
 
 from .. import embeds
 
-log = logging.getLogger("unify.reports")
 DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
 
 
@@ -30,8 +28,9 @@ class Reports(commands.Cog):
     async def tick(self):
         try:
             await self.run_once()
-        except Exception:
-            log.exception("scheduled report check failed")
+        except Exception as exc:
+            # A background loop that raises stops for good, so nothing escapes here.
+            await self.bot.errors.report("the weekly report", exc)
 
     async def run_once(self):
         now = datetime.now(timezone.utc)
@@ -49,11 +48,7 @@ class Reports(commands.Cog):
         if channel is None:
             return
         await self.bot.db.set_setting("_last_report", stamp)
-        try:
-            await channel.send(embed=await self.summary(), file=await self.attachment())
-        except Exception:
-            # A background loop that raises stops for good, so nothing escapes here.
-            log.exception("weekly report could not be posted")
+        await channel.send(embed=await self.summary(), file=await self.attachment())
 
     @tick.before_loop
     async def before(self):

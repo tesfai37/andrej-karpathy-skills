@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+import sys
 from pathlib import Path
 
 import discord
@@ -13,6 +14,7 @@ from . import embeds, rolesync
 from .checks import NotAllowed
 from .config import Env, SETTING_DEFAULTS
 from .db import Database
+from .errors import ErrorReporter, tell
 
 log = logging.getLogger("unify")
 
@@ -46,6 +48,7 @@ class UnifyBot(commands.Bot):
         self.env = env
         self.db = Database(env.db_path)
         self.brand = embeds.Brand()
+        self.errors = ErrorReporter(self)
         # Routine recordings are batched into a digest rather than streamed one
         # message at a time; the logs cog drains this.
         self.activity_buffer: list[tuple[str, str]] = []
@@ -148,19 +151,22 @@ class UnifyBot(commands.Bot):
         """Routine, high-volume, and only interesting in aggregate."""
         self.activity_buffer.append((action, detail))
 
-    async def problem(self, title: str, detail: str) -> None:
+    async def problem(self, title: str, detail: str, file: discord.File | None = None) -> bool:
         """Something a human has to look at. Goes out immediately, and is the only
-        log an officer should ever need to watch."""
+        log an officer should ever need to watch. Returns whether it reached a
+        channel, so nothing claims the officers were told when they weren't."""
         log.warning("%s: %s", title, detail)
         channel = await self.channel_for("problems_channel", "audit_channel")
         if channel is None:
-            return
+            return False
         e = discord.Embed(title=f"⚠️  {title}", description=detail[:4000],
                           color=0xF59E0B, timestamp=discord.utils.utcnow())
         try:
-            await channel.send(embed=e)
+            await channel.send(embed=e, **({"file": file} if file else {}))
         except discord.HTTPException:
             log.warning("could not write to the problems channel")
+            return False
+        return True
 
     async def audit(self, actor: discord.abc.User, action: str, summary: str,
                     entry_id: int | None = None) -> None:
@@ -182,24 +188,25 @@ class UnifyBot(commands.Bot):
             log.warning("could not write to the audit channel")
 
     async def on_tree_error(self, interaction: discord.Interaction, error: Exception) -> None:
+        """A slash command didn't finish. Being refused is an answer; anything else
+        is a failure and goes through the one error path (errors.py)."""
         if isinstance(error, NotAllowed):
-            message = error.message
+            await tell(interaction, embeds.error(error.message))
         elif isinstance(error, discord.app_commands.CommandOnCooldown):
-            message = f"Slow down a moment — try again in {error.retry_after:.0f}s."
+            await tell(interaction, embeds.error(
+                f"Slow down a moment — try again in {error.retry_after:.0f}s."))
+        elif isinstance(error, discord.app_commands.CommandNotFound):
+            # Discord can show a command for a while after an update removed it.
+            await tell(interaction, embeds.warn(
+                "That command has changed since Discord last refreshed its list. "
+                "Type `/` to see the current commands, or `/help` for the menu."))
         else:
-            log.exception("command error", exc_info=error)
             command = getattr(interaction.command, "qualified_name", "unknown")
-            await self.problem(
-                f"/{command} failed",
-                f"For {interaction.user.mention}.\n```\n{type(error).__name__}: "
-                f"{str(error)[:600]}\n```")
-            message = ("Something went wrong on my end. I've logged it for the officers; "
-                       "nothing was changed.")
-        embed = embeds.error(message)
-        try:
-            if interaction.response.is_done():
-                await interaction.followup.send(embed=embed, ephemeral=True)
-            else:
-                await interaction.response.send_message(embed=embed, ephemeral=True)
-        except discord.HTTPException:
-            pass
+            await self.errors.interaction_failed(interaction, error, f"/{command}")
+
+    async def on_error(self, event_method: str, /, *args, **kwargs) -> None:
+        """A listener raised (somebody joining, a message arriving). discord.py would
+        only log it; the officers need to hear about it too."""
+        error = sys.exc_info()[1]
+        if error is not None:
+            await self.errors.report(f"the {event_method} handler", error)

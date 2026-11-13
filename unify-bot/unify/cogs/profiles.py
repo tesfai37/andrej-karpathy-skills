@@ -56,7 +56,7 @@ async def waiting_on(db, discord_id: int, member: store.Member | None) -> list[s
     return mine
 
 
-class ReportModal(discord.ui.Modal, title="Report a mistake"):
+class ReportModal(views.SafeModal, title="Report a mistake"):
     what = discord.ui.Label(
         text="What's wrong?",
         description="An officer reads this. Nothing changes unless they decide it should.",

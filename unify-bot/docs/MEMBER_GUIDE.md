@@ -81,6 +81,11 @@ The bot answers once, with what happened to everyone in the post:
 | ♻️ Already had it | Nothing new to record |
 | ❓ Not on the roster | That person needs `/register`, or an officer to add them |
 | ❓ I don't know what @Some Role means yet | An officer teaches it, and your post is read again |
+| ⚠️ I hit a problem reading this post | The bot broke, not you. The officers were told, so don't repost it |
+
+Anywhere else, if the bot says something went wrong on its side, it shows a
+reference like `E-7F3A`. The officers already have it. Quote it if you ask them
+about it.
 
 Made a mistake? **Edit the post** and the bot reads it again. An edit can add
 people, but anyone it adds waits for an officer, and it can't take back anything

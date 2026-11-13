@@ -64,6 +64,10 @@ slash commands appear instantly instead of after an hour.
 
 `docker compose up -d` does the same and restarts the bot if the machine reboots.
 
+If it stops straight away, read the last lines it printed. A missing token, a
+token Discord rejected and the two intents being off each get a plain-English
+answer saying what to fix.
+
 ---
 
 ## 2. Set it up — `/setup`
@@ -445,6 +449,27 @@ Three channels, split by who reads them. Set them with `/config channel`.
 The problems channel should be empty on a good day. It's the only one you have to
 watch.
 
+### When the bot itself breaks
+
+If a command, button, menu, form, post or background job fails for a reason the
+bot didn't expect, nothing is hidden:
+
+- **The person** gets a private message with a reference like `E-7F3A`, and is
+  told to check whether their change went through before trying again. On an
+  achievement post the bot reacts ⚠️ and replies on the post instead.
+- **You** get a card in the problems channel with the same reference, who hit
+  it, the error in one line, and a text file attached.
+- **The file** is the full detail. You don't need to read it: send it, or just
+  the reference, to whoever maintains the bot.
+
+The same failure is posted once an hour at most; the next card says how many
+more times it happened. A post the bot failed to read always gets its own card
+with a link, because somebody has to follow that post up.
+
+If no admin log or problems channel is set, there is nowhere to post the card.
+The person is then asked to pass the reference to an officer themselves, and
+`/status` tells you the channel is missing.
+
 ### The morning briefing
 
 Once a day at `briefing_hour` the bot posts what needs you: how many requests are
@@ -491,6 +516,8 @@ Start with `/status`: it names most of these for you.
 | "I don't know what @X means yet" | `/map role` on that role, or press the button in the message. The post is read again. |
 | "Not on the roster" for one person | `/member add` them, or `/member link` |
 | Approve says nobody has a role yet | Pick Tank, Healer or DPS from the menu on the card, then Approve |
+| Someone quotes a reference like `E-7F3A` | Search the problems channel for it. The card says what broke; pass its attached file to whoever maintains the bot |
+| A post has a ⚠️ and "I hit a problem" | The bot broke while reading it. Open the card's link, then record that run by hand with `/achievement give` |
 | A raid lead's post waited anyway | The card says why: no screenshot, an edited post, their own line, or a new guild best |
 | A claim can't be approved: *matches 2 roster entries* | `/member merge` the two records, then approve it |
 | An officer can't see the officer commands | Server Settings, then Integrations, then Unify: allow their officer role |
@@ -539,9 +566,11 @@ role lists use `/config roles`, everything else `/config set`.
 ## Checking the bot still works after a change
 
 ```bash
-python tests/smoke.py
+python tests/smoke.py -q
 ```
 
-All checks run with no Discord connection needed. It builds the whole command tree and
-exercises prerequisite chains, message parsing, spreadsheet import, role-sync
-arithmetic and a full export → import round trip.
+It takes a couple of seconds, needs no Discord connection, and ends with one
+line: `all … checks passed`, or the list of what failed. It covers the whole
+command tree, the channel reader, the review queue, imports and exports, and
+checks that this guide and the member guide still match the bot. Anyone changing
+the code should read `CLAUDE.md` first.

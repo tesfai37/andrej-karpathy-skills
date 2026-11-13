@@ -1,21 +1,32 @@
-"""Offline checks: build the whole command tree, then exercise the parts that
-don't need Discord (message parsing, prerequisite chains, spreadsheet import).
+"""Offline checks: everything the bot does that doesn't need a live Discord
+connection, from the command tree down to a full export and re-import.
 
-    python tests/smoke.py
+    python tests/smoke.py              every check
+    python tests/smoke.py -q           only failures and the summary line
+    python tests/smoke.py -k merge     only tests with "merge" in their name
+    python tests/smoke.py --list       the test names
+
+Any function here named test_... is found and run, in the order written. A test
+that crashes or hangs is reported as a failure and the rest still run.
 """
 from __future__ import annotations
 
+import argparse
 import asyncio
+import contextlib
 import io
 import discord  # noqa: E402
 import json
+import re
 import sys
 import tempfile
+import time
+import traceback
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from unify import embeds, importer, parsing, reviews, rolesync, store  # noqa: E402
+from unify import config, embeds, errors, importer, parsing, reviews, rolesync, store  # noqa: E402
 from unify.bot import COGS, UnifyBot  # noqa: E402
 from unify.config import Env  # noqa: E402
 from unify.db import Database  # noqa: E402
@@ -23,11 +34,32 @@ from unify.db import Database  # noqa: E402
 CATALOG = json.loads(
     (Path(__file__).resolve().parents[1] / "unify" / "data" / "catalog.json").read_text()
 )
+TEST_TIMEOUT = 120          # seconds before a test counts as hung
+checks: list[str] = []
 failures: list[str] = []
+
+# A test that crashes never reaches its db.close(), and one open database keeps
+# the whole process from exiting. Track them so the runner can close what's left.
+open_databases: set[Database] = set()
+_connect, _close = Database.connect, Database.close
+
+
+async def _tracked_connect(self) -> None:
+    await _connect(self)
+    open_databases.add(self)
+
+
+async def _tracked_close(self) -> None:
+    open_databases.discard(self)
+    await _close(self)
+
+
+Database.connect, Database.close = _tracked_connect, _tracked_close
 
 
 def check(label: str, condition: bool, detail: str = "") -> None:
     print(("  ok   " if condition else "  FAIL ") + label + (f"  ({detail})" if detail else ""))
+    checks.append(label)
     if not condition:
         failures.append(label)
 
@@ -956,8 +988,9 @@ class FakeBot:
     def __init__(self, db):
         self.db, self.brand = db, embeds.Brand()
         self.overrides, self.cogs = {}, {}
-        self.acts, self.problems = [], []
+        self.acts, self.problems, self.problem_cards = [], [], []
         self.channel = None
+        self.errors = errors.ErrorReporter(self)
 
     async def setting(self, key):
         from unify.config import SETTING_DEFAULTS
@@ -966,8 +999,10 @@ class FakeBot:
     async def activity(self, action, detail):
         self.acts.append((action, detail))
 
-    async def problem(self, title, detail):
+    async def problem(self, title, detail, file=None):
         self.problems.append(title)
+        self.problem_cards.append({"title": title, "detail": detail, "file": file})
+        return True
 
     async def sync_roles(self, *a, **k):
         pass
@@ -1028,7 +1063,8 @@ class FakeInteraction:
             self.sent.append({"modal": modal})
 
         self.response = SimpleNamespace(send_message=send_message, defer=defer,
-                                        send_modal=send_modal)
+                                        send_modal=send_modal,
+                                        is_done=lambda: self.deferred or bool(self.sent))
         self.followup = SimpleNamespace(send=send_message)
 
     async def original_response(self):
@@ -1833,7 +1869,7 @@ async def test_recorder_safeguards() -> None:
         await wipe()
         await store.set_score(db, c, "vss", 200000, 1, "t")      # so 150,000 isn't a guild best
         await store.set_score(db, b, "vss", 100000, 1, "t")      # b's old score comes back
-        submissions.SPOT_CHECK_RATE, rate = 1.0, submissions.SPOT_CHECK_RATE
+        config.SPOT_CHECK_RATE, rate = 1.0, config.SPOT_CHECK_RATE
         try:
             bot.channel = FakeChannel()
             await cog.handle(FakePost(f"vss score 150,000\n<@{a.discord_id}> <@{b.discord_id}> "
@@ -1862,7 +1898,7 @@ async def test_recorder_safeguards() -> None:
             check("approving a spot check leaves the recording alone",
                   result.ok and await clears(a) == 5)
         finally:
-            submissions.SPOT_CHECK_RATE = rate
+            config.SPOT_CHECK_RATE = rate
 
         # an approval links the card the officer looked at
         await wipe()
@@ -2136,55 +2172,486 @@ async def test_backups() -> None:
         await db.close()
 
 
-async def main() -> None:
+@contextlib.asynccontextmanager
+async def loaded_bot():
+    """The real bot with every cog loaded, as it is just before it connects."""
+    with tempfile.TemporaryDirectory() as tmp:
+        bot = UnifyBot(Env(token="x", guild_id=0, db_path=f"{tmp}/t.sqlite3"))
+        await bot.db.connect()
+        await bot.db.seed_catalog(CATALOG)
+        for cog in COGS:
+            await bot.load_extension(cog)
+        try:
+            yield bot
+        finally:
+            for cog in reversed(COGS):        # stops the loops the cogs started
+                await bot.unload_extension(cog)
+            await bot.db.close()
+
+
+async def test_nothing_fails_silently() -> None:
+    """Whatever breaks - a command, a button, a form, a post, a background job - the
+    person is told, the officers are told, and one reference code ties it together."""
+    print("\nnothing fails silently")
+    import logging
+    import re
+    from types import SimpleNamespace
+    from discord import app_commands
+    from unify import views
+    from unify.checks import NotAllowed
+    from unify.cogs.logs import Logs
+    from unify.cogs.profiles import ReportModal
+    from unify.cogs.submissions import Submissions
+
+    def boom(text="the database is on fire"):
+        try:
+            raise ValueError(text)
+        except ValueError as exc:
+            return exc
+
+    def reference(text):
+        found = re.search(r"E-[0-9A-F]{4}", text)
+        return found.group(0) if found else ""
+
+    class Capture(logging.Handler):
+        def __init__(self):
+            super().__init__()
+            self.lines: list[str] = []
+
+        def emit(self, record):
+            self.lines.append(self.format(record))
+
+    capture = Capture()
+    logging.getLogger("unify").addHandler(capture)
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            # the real bot, so the real handlers are what's being tested
+            bot = UnifyBot(Env(token="x", guild_id=0, db_path=f"{tmp}/t.sqlite3"))
+            await bot.db.connect()
+            officers = FakeChannel()
+
+            async def officers_channel(*keys):
+                return officers
+
+            bot.channel_for = officers_channel
+            member = FakeMember(796000000000000001)
+
+            async def run_command(user, error):
+                said = FakeInteraction(user, bot)
+                said.command = SimpleNamespace(qualified_name="achievement give")
+                await bot.on_tree_error(said, error)
+                return said
+
+            def invoke_error():
+                return app_commands.CommandInvokeError(SimpleNamespace(name="give"), boom())
+
+            said = await run_command(member, invoke_error())
+            told = said.said[-1].description
+            ref = reference(told)
+            card = officers.sent[-1].kwargs
+            check("a command that breaks tells the person privately, with a reference",
+                  bool(ref) and said.sent[-1].get("ephemeral"), told)
+            check("…and never claims nothing was changed, since it can't know",
+                  "nothing was changed" not in told and "check whether it went through" in told)
+            check("…the officers get a card under the same reference",
+                  card["embed"].title == "⚠️  /achievement give failed"
+                  and ref in card["embed"].description
+                  and member.mention in card["embed"].description, card["embed"].title)
+            attached = card["file"].fp.read().decode()
+            check("…with the full detail attached for whoever maintains the bot",
+                  card["file"].filename == f"{ref}.txt" and "Traceback" in attached
+                  and "ValueError: the database is on fire" in attached)
+            check("…and the log carries the same reference and traceback",
+                  any(f"ref={ref}" in line and "Traceback" in line for line in capture.lines))
+
+            cards = len(officers.sent)
+            again = await run_command(FakeMember(796000000000000002), invoke_error())
+            check("the same failure again reuses the reference and posts no second card",
+                  reference(again.said[-1].description) == ref and len(officers.sent) == cards)
+            for entry in bot.errors.recent.values():
+                entry[0] -= errors.QUIET_SECONDS + 1
+            later = await run_command(member, invoke_error())
+            check("an hour on it's reported again, saying how often it happened in between",
+                  len(officers.sent) == cards + 1 and bool(reference(later.said[-1].description))
+                  and "1 more time after" in officers.sent[-1].kwargs["embed"].description)
+
+            cards = len(officers.sent)
+            refused = await run_command(member, NotAllowed("This one is for admins."))
+            check("being refused is an answer, not a failure",
+                  "for admins" in refused.said[-1].description
+                  and not reference(refused.said[-1].description) and len(officers.sent) == cards)
+
+            stale = await run_command(member, app_commands.CommandNotFound("score", []))
+            check("a command Discord still lists after it was removed gets a pointer, not an alarm",
+                  "`/help`" in stale.said[-1].description and len(officers.sent) == cards)
+
+            view = views.Confirm(member.id)
+            pressed = FakeInteraction(member, bot)
+            await view.on_error(pressed, boom("button"), view.confirm)
+            check("a button that breaks does the same",
+                  bool(reference(pressed.said[-1].description))
+                  and officers.sent[-1].kwargs["embed"].title == "⚠️  The “Confirm” button failed",
+                  officers.sent[-1].kwargs["embed"].title)
+            picked = FakeInteraction(member, bot)
+            await view.on_error(picked, boom("menu"), views.RoleSelect("dps"))
+            check("…and so does a menu",
+                  officers.sent[-1].kwargs["embed"].title == "⚠️  The “Change role…” menu failed",
+                  officers.sent[-1].kwargs["embed"].title)
+
+            form = ReportModal(store.Member(1, None, "X.", 1), "DPS")
+            sent = FakeInteraction(member, bot)
+            await form.on_error(sent, boom("form"))
+            check("a form that breaks does the same",
+                  bool(reference(sent.said[-1].description)) and officers.sent[-1].kwargs[
+                      "embed"].title == "⚠️  The “Report a mistake” form failed",
+                  officers.sent[-1].kwargs["embed"].title)
+
+            try:
+                raise KeyError("no such member")
+            except KeyError:
+                await bot.on_error("on_member_join")
+            check("a listener that breaks tells the officers",
+                  officers.sent[-1].kwargs["embed"].title == "⚠️  The on_member_join handler failed",
+                  officers.sent[-1].kwargs["embed"].title)
+
+            async def nowhere(*keys):
+                return None
+
+            bot.channel_for = nowhere
+            alone = FakeInteraction(member, bot)
+            await view.on_error(alone, boom("with no log channel set up"), view.confirm)
+            told = alone.said[-1].description
+            check("with no log channel it never claims the officers were told",
+                  "have been told" not in told and "Please tell an officer" in told
+                  and bool(reference(told)), told)
+            await bot.db.close()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db = await fresh_db(f"{tmp}/t.sqlite3")
+            bot = FakeBot(db)
+            bot.overrides["submissions_channel"] = 2
+            cog = Submissions(bot)
+
+            async def unreadable(message):
+                raise RuntimeError("could not read the roster")
+
+            cog.handle = unreadable
+            poster = FakeMember(796000000000000003)
+            posts = []
+            for _ in range(2):
+                post = FakePost("<@796000000000000004> dps <@&706551987799728168>", poster,
+                                FakeServer([poster]))
+                post.channel = SimpleNamespace(id=2, mention="#subs")
+                await cog.on_message(post)
+                posts.append(post)
+            reply = posts[0].replies[0].kwargs["embed"].description
+            check("a post the bot fails to read is flagged on the post itself",
+                  posts[0].reactions == ["⚠️"] and bool(reference(reply))
+                  and "don't repost" in reply, reply)
+            check("…and the officers get a link to every such post, never just a count",
+                  len(bot.problem_cards) == 2 and all(
+                      post.jump_url in card["detail"]
+                      for post, card in zip(posts, bot.problem_cards)))
+
+            async def unheard(title, detail, file=None):
+                return False
+
+            bot.problem = unheard
+            lost = FakePost("<@796000000000000004> dps <@&706551987799728168>", poster,
+                            FakeServer([poster]))
+            lost.channel = SimpleNamespace(id=2, mention="#subs")
+            await cog.on_message(lost)
+            reply = lost.replies[0].kwargs["embed"].description
+            check("…and with no log channel the poster is asked to tell an officer",
+                  "have been told" not in reply and "Tell an officer" in reply
+                  and bool(reference(reply)), reply)
+            del bot.problem
+
+            logs = Logs(bot)
+
+            async def broken_digest(force=False):
+                raise RuntimeError("digest exploded")
+
+            logs.flush_activity = broken_digest
+            cards = len(bot.problem_cards)
+            await logs.tick()
+            await logs.tick()
+            check("a background job that breaks is reported once, not every minute",
+                  [c["title"] for c in bot.problem_cards[cards:]] == ["The activity digest failed"],
+                  str([c["title"] for c in bot.problem_cards[cards:]]))
+            check("…and it can't starve the jobs after it: the daily backup still ran",
+                  len(list(db.backup_folder.glob("daily-*"))) == 1)
+            await db.close()
+    finally:
+        logging.getLogger("unify").removeHandler(capture)
+
+    import main as entry
+    root = logging.getLogger()
+    handlers, real_main = root.handlers[:], entry.main
+    try:
+        for error, fix in ((discord.LoginFailure("Improper token has been passed."), "Reset Token"),
+                           (discord.PrivilegedIntentsRequired(None), "Message Content Intent")):
+            async def fails(error=error):
+                raise error
+
+            def start() -> str:
+                try:
+                    entry.run()
+                except SystemExit as stop:
+                    return str(stop.code)
+                return ""
+
+            entry.main = fails
+            said = await asyncio.to_thread(start)
+            check(f"a start that fails with {type(error).__name__} says how to fix it",
+                  fix in said and "Traceback" not in said, said.splitlines()[0] if said else "")
+    finally:
+        entry.main = real_main
+        root.handlers[:] = handlers
+
+
+async def test_every_view_and_form_is_safe() -> None:
+    """A new button, menu or form can't forget the error path: it has to be built
+    on views.SafeView or views.SafeModal."""
+    print("\nevery view and form reports its own failures")
+    import importlib
+    import inspect
+    import pkgutil
+    import unify
+    from unify import views
+    unsafe, seen = [], 0
+    for info in pkgutil.walk_packages(unify.__path__, "unify."):
+        module = importlib.import_module(info.name)
+        for name, cls in inspect.getmembers(module, inspect.isclass):
+            if cls.__module__ != module.__name__ or cls in (views.SafeView, views.SafeModal):
+                continue
+            if issubclass(cls, (discord.ui.View, discord.ui.Modal)):
+                seen += 1
+                if not issubclass(cls, (views.SafeView, views.SafeModal)):
+                    unsafe.append(f"{module.__name__}.{name}")
+    check(f"all {seen} views and forms are built on SafeView or SafeModal",
+          seen >= 12 and not unsafe, ", ".join(unsafe))
+
+
+DOCS = {name: Path(__file__).resolve().parents[1] / path for name, path in (
+    ("README.md", "README.md"), ("MEMBER_GUIDE.md", "docs/MEMBER_GUIDE.md"),
+    ("ADMIN_GUIDE.md", "docs/ADMIN_GUIDE.md"))}
+COMMAND_IN_CODE = re.compile(r"(?:^|\s)/([a-z]+)(?:\s+([a-z_]+)(?![a-z_:]))?")
+
+
+def code_in(markdown: str) -> list[tuple[int, str]]:
+    """The code a document shows, as (line number, text): `inline` spans and fenced
+    blocks. Shell blocks (```bash) are left out - those are typed in a terminal,
+    not in Discord."""
+    out, fence = [], None
+    for number, line in enumerate(markdown.splitlines(), 1):
+        if line.lstrip().startswith("```"):
+            fence = None if fence is not None else line.strip().strip("`").lower()
+        elif fence is None:
+            out += [(number, span) for span in re.findall(r"`([^`]+)`", line)]
+        elif fence not in ("bash", "sh", "shell"):
+            out.append((number, line))
+    return out
+
+
+async def test_docs_match_the_bot() -> None:
+    """The guides are part of the product. Every command and setting they name must
+    exist, and every command and setting must be in the guide its reader uses."""
+    print("\nthe guides match the bot")
+    from unify.config import SETTING_DEFAULTS
+    async with loaded_bot() as bot:
+        groups, leaves, officer = {}, set(), set()
+        for command in bot.tree.get_commands():
+            subs = getattr(command, "commands", None)
+            groups[command.name] = {sub.name for sub in subs} if subs else None
+            for leaf in subs or [command]:
+                name = f"/{leaf.qualified_name}"
+                leaves.add(name)
+                if any(getattr(c, "officer_only", False) for c in leaf.checks):
+                    officer.add(name)
+
+    shown: dict[str, set[str]] = {}
+    wrong = []
+    for doc, path in DOCS.items():
+        shown[doc] = set()
+        for number, code in code_in(path.read_text(encoding="utf-8")):
+            for name, sub in COMMAND_IN_CODE.findall(code):
+                if name not in groups:
+                    wrong.append(f"{doc}:{number} /{name} is not a command")
+                elif groups[name] is None:
+                    shown[doc].add(f"/{name}")
+                elif sub and sub not in groups[name]:
+                    wrong.append(f"{doc}:{number} /{name} {sub} is not a command")
+                elif sub:
+                    shown[doc].add(f"/{name} {sub}")
+            for key in re.findall(r"/config\s+\w+\s+key:\s?([a-z_]+)", code):
+                if key not in SETTING_DEFAULTS:
+                    wrong.append(f"{doc}:{number} {key} is not a setting")
+    check("every command and setting the guides name is real", not wrong, "; ".join(wrong))
+
+    members_missing = sorted(leaves - officer - shown["MEMBER_GUIDE.md"])
+    check("every command a member can use is in the member guide",
+          not members_missing, ", ".join(members_missing))
+    officers_missing = sorted(officer - shown["ADMIN_GUIDE.md"])
+    check("every officer command is in the officer guide",
+          not officers_missing, ", ".join(officers_missing))
+    admin_guide = DOCS["ADMIN_GUIDE.md"].read_text(encoding="utf-8")
+    undocumented = sorted(k for k in SETTING_DEFAULTS if f"`{k}`" not in admin_guide)
+    check("every setting is in the officer guide", not undocumented, ", ".join(undocumented))
+
+
+async def test_migration_from_the_old_bot() -> None:
+    """The move from the old bot's database happens once, at go-live, when it simply
+    has to work. This builds a small database in the old layout and runs both
+    tools the way an officer will."""
+    print("\nmigrating the old bot's database")
+    import hashlib
+    import sqlite3
+    import subprocess
+    root = Path(__file__).resolve().parents[1]
+    with tempfile.TemporaryDirectory() as tmp:
+        old_path, new_path = f"{tmp}/database.db", f"{tmp}/unify.sqlite3"
+        old = sqlite3.connect(old_path)
+        for table, tag in (("TANK", "Gamertag"), ("HEALER", "GamerTag"),
+                           ("DPS", "GamerTag"), ("AWA", "GamerTag")):
+            old.execute(f'CREATE TABLE "{table}" ("{tag}" TEXT, "DiscordName" TEXT, "vas" TEXT, '
+                        '"vas1" TEXT, "vss" TEXT, "vssice" TEXT, "oldcolumn" TEXT)')
+        old.executemany("INSERT INTO DPS VALUES(?,?,?,?,?,?,?)", [
+            ("BUDMAN008.", "budman008", "X", "X", "L", None, None),
+            # the same person on a second row: merged, X beats L, and the note is skipped
+            ("budman008.", "budman008", "L", None, "X", "banned", None),
+            ("ALICE.", "alice#1234", "L", None, None, None, None),
+            ("", "nobody", "X", None, None, None, None),
+        ])
+        old.execute("INSERT INTO TANK VALUES('BUDMAN008.', 'budman008', NULL, NULL, 'X', 'X', NULL)")
+        old.execute('CREATE TABLE SCORE ("GamerTag" TEXT, "vss" TEXT, "vas" TEXT)')
+        old.executemany("INSERT INTO SCORE VALUES(?,?,?)",
+                        [("BUDMAN008.", "257,498", "112k"), ("ALICE.", "", None)])
+        old.execute('CREATE TABLE PARSE ("GamerTag" TEXT, "DiscordName" TEXT, "Arcanist" TEXT)')
+        old.execute("INSERT INTO PARSE VALUES('BUDMAN008.', 'budman008', '118000')")
+        old.execute('CREATE TABLE CP ("command" TEXT, "text" TEXT)')
+        old.execute("INSERT INTO CP VALUES('magblade', ?)", ("line one\\nline two",))
+        old.commit()
+        old.close()
+        before = hashlib.sha256(Path(old_path).read_bytes()).hexdigest()
+
+        def tool(*args):
+            return subprocess.run([sys.executable, *args], cwd=root, capture_output=True,
+                                  text=True, timeout=TEST_TIMEOUT)
+
+        moved = await asyncio.to_thread(tool, "tools/migrate_legacy.py", old_path, new_path)
+        proved = await asyncio.to_thread(tool, "tools/verify_migration.py", old_path, new_path)
+        said = moved.stdout
+        check("the migration runs from the command line", moved.returncode == 0,
+              "" if moved.returncode == 0 else (moved.stderr or said)[-300:])
+
+        new = sqlite3.connect(new_path)
+        marks = {(g, role, key): mark for g, role, key, mark in new.execute(
+            "SELECT m.gamertag, a.role, a.achievement_key, a.mark FROM member_achievements a "
+            "JOIN members m ON m.id = a.member_id")}
+        check("a gamertag on two rows becomes one member, and a blank one is skipped",
+              [r[0] for r in new.execute("SELECT gamertag FROM members ORDER BY id")]
+              == ["BUDMAN008.", "ALICE."] and "1 gamertag(s) appeared on more than one row" in said)
+        expected = {("BUDMAN008.", "dps", "vas"): "X", ("BUDMAN008.", "dps", "vas1"): "X",
+                    ("BUDMAN008.", "dps", "vss"): "X", ("ALICE.", "dps", "vas"): "L",
+                    ("BUDMAN008.", "tank", "vss"): "X", ("BUDMAN008.", "tank", "vssice"): "X"}
+        check("every X and L comes across under the right role", marks == expected,
+              "" if marks == expected else str(sorted(marks.items())))
+        check("where two rows disagreed, the X was kept and it says so",
+              "2 of those cells disagreed" in said)
+        check("a note typed into an achievement column is reported, never guessed at",
+              "'banned': 1" in said)
+        check("a column it doesn't know is reported", "oldcolumn" in said)
+        check("scores come across, including the ones written with a k",
+              dict(new.execute("SELECT trial_key, score FROM scores")) == {"vss": 257498, "vas": 112000})
+        check("parses come across",
+              new.execute("SELECT label, dps FROM parses").fetchall() == [("Arcanist", 118000)])
+        check("guides come across with their line breaks restored",
+              new.execute("SELECT category, topic, body FROM guides").fetchall()
+              == [("cp", "magblade", "line one\nline two")])
+        check("old Discord names are kept for matching, and nobody is linked yet",
+              new.execute("SELECT legacy_name, discord_id FROM members ORDER BY id").fetchall()
+              == [("budman008", None), ("alice#1234", None)] and "/member match" in said)
+        new.close()
+        accounted = "OVERALL: every cell accounted for" in proved.stdout
+        check("the verifier agrees that every cell is accounted for",
+              proved.returncode == 0 and accounted,
+              "" if accounted else (proved.stderr or proved.stdout)[-300:])
+        check("the old file is only read, never changed",
+              hashlib.sha256(Path(old_path).read_bytes()).hexdigest() == before)
+
+        old = sqlite3.connect(old_path)
+        old.execute("UPDATE DPS SET oldcolumn = 'X' WHERE GamerTag = 'ALICE.'")
+        old.commit()
+        old.close()
+        alarmed = await asyncio.to_thread(tool, "tools/verify_migration.py", old_path, new_path)
+        check("…and the verifier raises the alarm over a mark that did not come across",
+              "OVERALL: still a gap" in alarmed.stdout)
+
+
+async def run_test(fn) -> None:
+    result = fn()
+    if asyncio.iscoroutine(result):
+        await asyncio.wait_for(result, TEST_TIMEOUT)
+
+
+async def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(description="The bot's offline checks.")
+    parser.add_argument("-k", metavar="NAME", action="append", default=[],
+                        help="only run tests whose name contains NAME (repeatable)")
+    parser.add_argument("-q", "--quiet", action="store_true",
+                        help="only print failures and the summary line")
+    parser.add_argument("--list", action="store_true", help="print the test names and exit")
+    args = parser.parse_args(argv)
+
+    tests = {name: fn for name, fn in globals().items()
+             if name.startswith("test_") and callable(fn)}
+    if args.list:
+        print("\n".join(tests))
+        return 0
+    chosen = {name: fn for name, fn in tests.items()
+              if not args.k or any(wanted in name for wanted in args.k)}
+    if not chosen:
+        print(f"No test has {' or '.join(args.k)} in its name. The tests are:\n  "
+              + "\n  ".join(tests))
+        return 2
+
     # Spot checks pick instant recordings at random. Off here so every test is
     # repeatable; the spot check test turns them on for itself.
-    import unify.cogs.submissions
-    unify.cogs.submissions.SPOT_CHECK_RATE = 0
-    await test_command_tree()
-    await test_prerequisites()
-    await test_message_parsing()
-    await test_import()
-    await test_identity_safety()
-    await test_display_limits()
-    await test_role_sync()
-    await test_find()
-    await test_marks_and_formats()
-    await test_name_matching()
-    await test_guild_only()
-    await test_export_round_trip()
-    await test_trust_routing()
-    await test_review_queue()
-    await test_roster_claims()
-    await test_submission_modes()
-    await test_member_input_is_inert()
-    await test_leaderboard_top_n()
-    test_gamertag_validation()
-    await test_name_lookup()
-    await test_run_format()
-    await test_runs_end_to_end()
-    await test_run_scores()
-    await test_missing_role_is_fixable()
-    await test_edits()
-    await test_evidence_on_cards()
-    await test_recorder_week()
-    await test_status()
-    await test_settings_screen()
-    await test_folded_commands()
-    await test_claim_button()
-    await test_old_commands()
-    await test_dot_claims()
-    await test_rejoining()
-    await test_recorder_safeguards()
-    await test_reports()
-    await test_merge()
-    await test_backups()
-    print()
+    config.SPOT_CHECK_RATE = 0
+
+    started = time.perf_counter()
+    for name, fn in chosen.items():
+        failed_before, output, crash = len(failures), io.StringIO(), ""
+        try:
+            with contextlib.redirect_stdout(output) if args.quiet else contextlib.nullcontext():
+                await run_test(fn)
+        except Exception as exc:
+            hung = isinstance(exc, asyncio.TimeoutError)
+            problem = (f"{name} took longer than {TEST_TIMEOUT}s" if hung
+                       else f"{name} crashed: {type(exc).__name__}: {exc}")
+            crash = f"  FAIL {problem}" + ("" if hung else "\n" + traceback.format_exc().rstrip())
+            checks.append(name)
+            failures.append(problem)
+        finally:
+            for db in list(open_databases):
+                await db.close()
+        captured = output.getvalue().rstrip()
+        if captured and len(failures) > failed_before:
+            print(captured)
+        if crash:
+            print(crash)
+
+    took = f"in {time.perf_counter() - started:.1f}s"
+    if not args.quiet:
+        print()
     if failures:
-        print(f"{len(failures)} check(s) failed: {', '.join(failures)}")
-        sys.exit(1)
-    print("all checks passed")
+        print(f"{len(failures)} of {len(checks)} checks failed {took}:\n  "
+              + "\n  ".join(failures))
+        return 1
+    print(f"all {len(checks)} checks passed {took}")
+    return 0
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    sys.exit(asyncio.run(main(sys.argv[1:])))
