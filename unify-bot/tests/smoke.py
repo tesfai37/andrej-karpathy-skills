@@ -2555,6 +2555,13 @@ async def test_docs_match_the_bot() -> None:
     check("every link from one guide to another leads somewhere real",
           not broken, "; ".join(broken))
 
+    folder = DOCS["SERVER.md"].parent
+    unchecked = sorted(p.name for p in folder.glob("*.md") if p.name not in DOCS)
+    check("every page in docs/ is checked here", not unchecked, ", ".join(unchecked))
+    handbook = (folder / "handbook.html").read_text(encoding="utf-8")
+    left_out = sorted(p.name for p in folder.glob("*.md") if f'"{p.name}"' not in handbook)
+    check("the handbook page shows every guide in docs/", not left_out, ", ".join(left_out))
+
 
 async def test_migration_from_the_old_bot() -> None:
     """The move from the old bot's database happens once, at go-live, when it simply

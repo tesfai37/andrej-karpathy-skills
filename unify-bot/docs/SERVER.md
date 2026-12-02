@@ -12,8 +12,9 @@ pasted.
 
 ## What you need first
 
-- **The bot account, invited to your server.** That is steps 1 and 2 of Part 1
-  in the [README](../README.md). Keep the bot token to hand.
+- **The bot account, invited to your server.** Follow *The bot account* and
+  *Inviting it* under [1. Install](ADMIN_GUIDE.md#1-install-once-by-one-person)
+  in the officer guide. Keep the bot token to hand.
 - **Your server's ID.** In Discord, right-click the server icon, then
   **Copy Server ID**.
 - **If you're moving from the old bot:** the newest copy of its `database.db`,
@@ -165,8 +166,9 @@ Doing it once now means you've done it before on the day it matters.
 
 ## 7. Finish in Discord
 
-1. Run `/setup`, then `/map auto`. Part 1 step 4 and Part 2 of the
-   [README](../README.md) walk through both.
+1. Run `/setup`, then `/map auto`. The officer guide walks through both, in
+   [2. Set it up](ADMIN_GUIDE.md#2-set-it-up--setup) and
+   [3. Teach it your roles](ADMIN_GUIDE.md#3-teach-it-your-roles).
 2. Run `/status` and fix anything it lists.
 3. If you moved the old records, carry on with steps 5 to 8 of
    [Switching over from the old bot](ADMIN_GUIDE.md#switching-over-from-the-old-bot).

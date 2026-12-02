@@ -1,0 +1,546 @@
+<title>Unify Bot Handbook</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;600;700&family=JetBrains+Mono:wght@400;600&family=Source+Sans+3:ital,wght@0,400;0,600;1,400&display=swap">
+<!--
+  The page behind the Unify Bot Handbook artifact. It is only the frame: it fetches
+  MEMBER_GUIDE.md, ADMIN_GUIDE.md and SERVER.md from beside itself and renders them,
+  so the handbook always says exactly what the tested guides say. CLAUDE.md says how
+  to republish it. To look at it locally: python3 -m http.server -d docs
+-->
+<style>
+  /* Masthead, then a sticky bar holding the three guides and a jump list for the open
+     one, then that guide as a single reading column. Wide tables and code scroll in place.
+     Purple marks the members' guide, gold the two officer guides. */
+  :root {
+    --ground:      #FAF9FC;
+    --surface:     #FFFFFF;
+    --ink:         #1B1826;
+    --muted:       #6B6580;
+    --hairline:    #E4E0EC;
+    --accent:      #7C3AED;
+    --accent-soft: #F1EBFE;
+    --gold:        #96660E;
+    --gold-soft:   #FBF2DD;
+    --code-bg:     #F3F0F8;
+    --on-tone:     #FFFFFF;
+
+    --display: "Archivo", "Helvetica Neue", Arial, sans-serif;
+    --body:    "Source Sans 3", "Segoe UI", system-ui, sans-serif;
+    --mono:    "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --ground:      #14121C;
+      --surface:     #1D1A28;
+      --ink:         #EDEAF5;
+      --muted:       #A29BB8;
+      --hairline:    #302B40;
+      --accent:      #B69BFA;
+      --accent-soft: #241E38;
+      --gold:        #E0B65C;
+      --gold-soft:   #2B2314;
+      --code-bg:     #262133;
+      --on-tone:     #14121C;
+      color-scheme: dark;
+    }
+  }
+  :root[data-theme="dark"] {
+    --ground:      #14121C;
+    --surface:     #1D1A28;
+    --ink:         #EDEAF5;
+    --muted:       #A29BB8;
+    --hairline:    #302B40;
+    --accent:      #B69BFA;
+    --accent-soft: #241E38;
+    --gold:        #E0B65C;
+    --gold-soft:   #2B2314;
+    --code-bg:     #262133;
+    --on-tone:     #14121C;
+    color-scheme: dark;
+  }
+
+  * { box-sizing: border-box; }
+
+  body {
+    margin: 0;
+    background: var(--ground);
+    color: var(--ink);
+    font-family: var(--body);
+    font-size: 17px;
+    line-height: 1.62;
+    -webkit-font-smoothing: antialiased;
+  }
+  body::before {
+    content: "";
+    position: fixed;
+    inset: 0 0 auto;
+    height: env(safe-area-inset-top, 0px);
+    z-index: 30;
+    background: var(--ground);
+  }
+
+  .inner {
+    max-width: 1120px;
+    margin: 0 auto;
+    padding-left: max(16px, env(safe-area-inset-left, 0px));
+    padding-right: max(16px, env(safe-area-inset-right, 0px));
+  }
+
+  /* ---------- masthead ---------- */
+  .mast .inner { padding-block: 48px 26px; }
+  .eyebrow {
+    font-family: var(--mono);
+    font-size: 11px;
+    letter-spacing: .16em;
+    text-transform: uppercase;
+    color: var(--muted);
+    margin: 0 0 14px;
+  }
+  h1 {
+    font-family: var(--display);
+    font-weight: 700;
+    font-size: clamp(2.1rem, 6vw, 3.1rem);
+    line-height: 1.04;
+    letter-spacing: -.022em;
+    margin: 0 0 14px;
+    text-wrap: balance;
+  }
+  .standfirst { margin: 0; max-width: 60ch; font-size: 1.12rem; color: var(--muted); }
+
+  /* ---------- the bar: which guide, and where in it ---------- */
+  .bar {
+    position: sticky;
+    top: env(safe-area-inset-top, 0px);
+    z-index: 20;
+    background: color-mix(in srgb, var(--ground) 92%, transparent);
+    backdrop-filter: blur(10px);
+    border-bottom: 1px solid var(--hairline);
+    --tone: var(--accent);
+  }
+  .bar[data-tone="gold"] { --tone: var(--gold); }
+  .bar .inner {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 22px;
+    padding-block: 10px;
+  }
+  .switch {
+    display: inline-flex;
+    gap: 3px;
+    padding: 3px;
+    border: 1px solid var(--hairline);
+    border-radius: 3px;
+    background: var(--surface);
+    flex: none;
+  }
+  .switch a {
+    --tone: var(--gold);
+    font-family: var(--display);
+    font-weight: 600;
+    font-size: .84rem;
+    letter-spacing: .01em;
+    padding: 6px 14px;
+    border-radius: 2px;
+    color: var(--muted);
+    text-decoration: none;
+  }
+  .switch a[data-tab="members"] { --tone: var(--accent); }
+  .switch a:hover { color: var(--ink); }
+  .switch a[aria-current="page"] { background: var(--tone); color: var(--on-tone); }
+  .switch a:focus-visible { outline: 2px solid var(--tone); outline-offset: 2px; }
+
+  .jump {
+    flex: 1 1 18rem;
+    min-width: 0;
+    display: flex;
+    gap: 18px;
+    overflow-x: auto;
+    scrollbar-width: thin;
+    font-size: .84rem;
+  }
+  .jump a {
+    color: var(--muted);
+    text-decoration: none;
+    white-space: nowrap;
+    padding-block: 4px;
+    border-bottom: 2px solid transparent;
+  }
+  .jump a:hover { color: var(--ink); border-bottom-color: var(--tone); }
+  .jump a:focus-visible { outline: 2px solid var(--tone); outline-offset: 2px; }
+
+  /* ---------- a guide ---------- */
+  .guide { --tone: var(--accent); --tone-soft: var(--accent-soft); padding-block: 6px 0; min-width: 0; }
+  .guide[data-tone="gold"] { --tone: var(--gold); --tone-soft: var(--gold-soft); }
+  .guide :is(h2, h3, h4, h5) {
+    font-family: var(--display);
+    text-wrap: balance;
+    scroll-margin-top: calc(var(--bar-h, 64px) + env(safe-area-inset-top, 0px) + 16px);
+  }
+  .guide h2 {
+    font-weight: 700;
+    font-size: clamp(1.6rem, 4vw, 2.1rem);
+    letter-spacing: -.018em;
+    line-height: 1.1;
+    margin: 30px 0 12px;
+  }
+  .guide h2 + p { color: var(--muted); font-size: 1.08rem; }
+  .guide h3 {
+    font-weight: 700;
+    font-size: clamp(1.3rem, 3vw, 1.6rem);
+    letter-spacing: -.012em;
+    line-height: 1.2;
+    margin: 46px 0 10px;
+    padding-top: 22px;
+    border-top: 1px solid var(--hairline);
+  }
+  .guide h4 { font-weight: 600; font-size: 1.06rem; margin: 30px 0 8px; }
+  .guide h5 { font-weight: 600; font-size: .98rem; margin: 22px 0 6px; }
+  .num {
+    font-family: var(--mono);
+    font-weight: 400;
+    font-size: .62em;
+    color: var(--tone);
+    margin-right: .6em;
+    vertical-align: .1em;
+  }
+
+  .guide p, .guide li { max-width: 68ch; }
+  .guide p { margin: 0 0 14px; }
+  .guide ul, .guide ol { margin: 0 0 14px; padding-left: 1.2rem; }
+  .guide li { margin-bottom: 6px; }
+  .guide li > ul, .guide li > ol { margin: 6px 0 0; }
+  .guide hr { border: 0; margin: 10px 0; }
+  .guide a { color: var(--accent); text-underline-offset: 2px; }
+  .guide a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .guide strong { font-weight: 600; }
+
+  .guide code {
+    font-family: var(--mono);
+    font-size: .86em;
+    background: var(--code-bg);
+    padding: .12em .38em;
+    border-radius: 2px;
+    overflow-wrap: anywhere;
+  }
+
+  .guide blockquote {
+    margin: 0 0 20px;
+    padding: 14px 18px;
+    max-width: 68ch;
+    background: var(--tone-soft);
+    border: 1px solid color-mix(in srgb, var(--tone) 26%, transparent);
+  }
+  .guide blockquote p:last-child { margin-bottom: 0; }
+
+  /* code, labelled with where it gets typed */
+  .code {
+    margin: 0 0 18px;
+    max-width: 100%;
+    min-width: 0;
+    background: var(--surface);
+    border: 1px solid var(--hairline);
+  }
+  .code-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    padding: 5px 8px 5px 14px;
+    border-bottom: 1px solid var(--hairline);
+    font-family: var(--mono);
+    font-size: .66rem;
+    letter-spacing: .14em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+  .code-head button {
+    font-family: var(--display);
+    font-weight: 600;
+    font-size: .76rem;
+    letter-spacing: .02em;
+    color: var(--tone);
+    background: transparent;
+    border: 1px solid var(--hairline);
+    border-radius: 2px;
+    padding: 3px 11px;
+    cursor: pointer;
+  }
+  .code-head button:hover { border-color: var(--tone); }
+  .code-head button:focus-visible { outline: 2px solid var(--tone); outline-offset: 2px; }
+  .code pre {
+    margin: 0;
+    padding: 13px 16px;
+    overflow-x: auto;
+    border-left: 2px solid var(--tone);
+    font-family: var(--mono);
+    font-size: .82rem;
+    line-height: 1.68;
+  }
+  .code pre code { background: none; padding: 0; font-size: 1em; overflow-wrap: normal; }
+
+  pre.raw {
+    white-space: pre-wrap;
+    font-family: var(--mono);
+    font-size: .84rem;
+    background: var(--surface);
+    border: 1px solid var(--hairline);
+    padding: 16px;
+  }
+
+  .scroll { overflow-x: auto; margin: 0 0 20px; }
+  .guide table { border-collapse: collapse; width: 100%; min-width: 26rem; font-size: .93rem; }
+  .guide th, .guide td {
+    text-align: left;
+    padding: 9px 14px 9px 0;
+    border-bottom: 1px solid var(--hairline);
+    vertical-align: top;
+  }
+  .guide th {
+    font-family: var(--display);
+    font-weight: 600;
+    font-size: .74rem;
+    letter-spacing: .09em;
+    text-transform: uppercase;
+    color: var(--muted);
+    border-bottom-color: var(--ink);
+  }
+
+  .loading { color: var(--muted); padding-block: 24px; }
+
+  footer {
+    margin-top: 56px;
+    padding-block: 22px 88px;
+    border-top: 1px solid var(--hairline);
+    color: var(--muted);
+    font-size: .88rem;
+  }
+  footer p { margin: 0; max-width: 68ch; }
+  footer code { font-family: var(--mono); font-size: .86em; }
+
+  @media (max-width: 520px) {
+    .switch a { padding: 6px 11px; }
+    .guide table { font-size: .9rem; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    * { scroll-behavior: auto !important; transition: none !important; }
+  }
+</style>
+
+<header class="mast">
+  <div class="inner">
+    <p class="eyebrow">Unify &middot; Elder Scrolls Online</p>
+    <h1>Unify Bot Handbook</h1>
+    <p class="standfirst">Everything the achievement bot does, in three guides: one for members,
+      one for officers, and one for setting up the server it runs on.</p>
+  </div>
+</header>
+
+<div class="bar" id="bar">
+  <div class="inner">
+    <nav class="switch" aria-label="Guides">
+      <a href="#members" data-tab="members" aria-current="page">Members</a>
+      <a href="#officers" data-tab="officers">Officers</a>
+      <a href="#server" data-tab="server">Server</a>
+    </nav>
+    <nav class="jump" id="jump" aria-label="Sections of this guide"></nav>
+  </div>
+</div>
+
+<div class="inner">
+  <main id="members" class="guide" data-file="MEMBER_GUIDE.md">
+    <p class="loading">Loading the member guide&hellip;</p>
+  </main>
+  <main id="officers" class="guide" data-tone="gold" data-file="ADMIN_GUIDE.md" hidden>
+    <p class="loading">Loading the officer guide&hellip;</p>
+  </main>
+  <main id="server" class="guide" data-tone="gold" data-file="SERVER.md" hidden>
+    <p class="loading">Loading the server guide&hellip;</p>
+  </main>
+
+  <footer>
+    <p>These are the guides in <code>unify-bot/docs</code> in the bot's repository, shown
+      exactly as they are there. The bot's tests check that every command and setting they
+      name is real.</p>
+  </footer>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/marked/4.3.0/marked.min.js"></script>
+<script>
+(function () {
+  "use strict";
+  // A link to any other file in the repository opens it on GitHub.
+  var REPO = "https://github.com/tesfai37/andrej-karpathy-skills/blob/claude/unify-bot-rewrite-edx8o2/unify-bot/docs/";
+  var panels = Array.prototype.slice.call(document.querySelectorAll("main.guide"));
+  var keyOfFile = {};
+  panels.forEach(function (p) { keyOfFile[p.dataset.file] = p.id; });
+  var bar = document.getElementById("bar");
+  var jump = document.getElementById("jump");
+  var smooth = !matchMedia("(prefers-reduced-motion: reduce)").matches;
+  var current = null;
+
+  // The same #links GitHub gives headings, so links between the guides keep working.
+  function slug(text) {
+    return text.trim().toLowerCase()
+      .replace(/[^\p{L}\p{N}_\- ]/gu, "").replace(/ /g, "-").replace(/_/g, "-");
+  }
+
+  function render(panel, markdown) {
+    var seen = {};
+    var renderer = new marked.Renderer();
+    renderer.heading = function (html, level, raw) {
+      var id = panel.id + "-" + slug(raw);
+      if (seen[id] === undefined) { seen[id] = 0; } else { seen[id] += 1; id += "-" + seen[id]; }
+      var tag = "h" + Math.min(level + 1, 6);
+      html = html.replace(/^(\d+)\.\s+/, '<span class="num">$1</span>');
+      return "<" + tag + ' id="' + id + '">' + html + "</" + tag + ">\n";
+    };
+    panel.innerHTML = marked.parse(markdown, {
+      renderer: renderer, gfm: true, headerIds: false, mangle: false
+    });
+
+    panel.querySelectorAll("table").forEach(function (table) {
+      var box = document.createElement("div");
+      box.className = "scroll";
+      table.parentNode.insertBefore(box, table);
+      box.appendChild(table);
+    });
+
+    panel.querySelectorAll("pre").forEach(function (pre) {
+      var code = pre.querySelector("code");
+      var terminal = !!code && /language-(bash|sh|shell)\b/.test(code.className);
+      var box = document.createElement("div");
+      var head = document.createElement("div");
+      var where = document.createElement("span");
+      var copy = document.createElement("button");
+      box.className = "code";
+      head.className = "code-head";
+      where.textContent = terminal ? "Terminal" : "Discord";
+      copy.type = "button";
+      copy.textContent = "Copy";
+      copy.addEventListener("click", function () { copyFrom(pre, copy); });
+      head.append(where, copy);
+      pre.parentNode.insertBefore(box, pre);
+      box.append(head, pre);
+    });
+
+    panel.querySelectorAll("a[href]").forEach(function (a) {
+      var href = a.getAttribute("href");
+      if (/^[a-z][a-z0-9+.-]*:/i.test(href)) { return; }          // a website
+      var parts = href.match(/^(?:\.\/)?([^#]*)(?:#(.*))?$/);
+      var key = parts[1] ? keyOfFile[parts[1]] : panel.id;
+      var anchor = parts[2] ? "-" + parts[2].toLowerCase().replace(/_/g, "-") : "";
+      a.setAttribute("href", key ? "#" + key + anchor : new URL(href, REPO).href);
+    });
+  }
+
+  function copyFrom(pre, button) {
+    var text = pre.textContent.replace(/\n$/, "");
+    function said(word) {
+      button.textContent = word;
+      setTimeout(function () { button.textContent = "Copy"; }, 1800);
+    }
+    function selectIt() {
+      var range = document.createRange();
+      range.selectNodeContents(pre);
+      var selection = getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      said("Selected");
+    }
+    try {
+      navigator.clipboard.writeText(text).then(function () { said("Copied"); }, selectIt);
+    } catch (e) {
+      selectIt();
+    }
+  }
+
+  function measureBar() {
+    document.documentElement.style.setProperty("--bar-h", bar.offsetHeight + "px");
+  }
+
+  function show(key) {
+    if (key === current) { return; }
+    current = key;
+    panels.forEach(function (panel) {
+      var on = panel.id === key;
+      panel.hidden = !on;
+      var tab = document.querySelector('[data-tab="' + panel.id + '"]');
+      if (on) { tab.setAttribute("aria-current", "page"); } else { tab.removeAttribute("aria-current"); }
+      if (on) { bar.dataset.tone = panel.dataset.tone || "accent"; }
+    });
+    jump.textContent = "";
+    document.getElementById(key).querySelectorAll("h3").forEach(function (heading) {
+      var label = heading.cloneNode(true);
+      var number = label.querySelector(".num");
+      if (number) { number.remove(); }
+      var link = document.createElement("a");
+      link.href = "#" + heading.id;
+      link.textContent = label.textContent.trim();
+      jump.appendChild(link);
+    });
+    jump.scrollLeft = 0;
+    measureBar();
+  }
+
+  // #members, #officers and #server open a guide; #officers-9-backups opens the
+  // officer guide at its Backups section.
+  function route(opening) {
+    var name = decodeURIComponent(location.hash.slice(1));
+    var panel = document.getElementById(name);
+    if (panel && panels.indexOf(panel) >= 0) {
+      show(name);
+      var top = parseFloat(getComputedStyle(bar).top) || 0;
+      var stuck = bar.getBoundingClientRect().top <= top + 1;
+      if (!opening && stuck) {            // already reading: start the new guide at its top
+        window.scrollTo({ top: panel.offsetTop - bar.offsetHeight - top,
+                          behavior: smooth ? "smooth" : "auto" });
+      }
+      return;
+    }
+    var key = name.split("-")[0];
+    if (panels.some(function (p) { return p.id === key; })) {
+      show(key);
+      var target = document.getElementById(name);
+      if (target) { target.scrollIntoView({ behavior: smooth ? "smooth" : "auto", block: "start" }); }
+      return;
+    }
+    show(current || "members");
+  }
+
+  route(true);
+  window.addEventListener("hashchange", function () { route(false); });
+  window.addEventListener("resize", measureBar);
+
+  Promise.all(panels.map(function (panel) {
+    return fetch(panel.dataset.file)
+      .then(function (response) {
+        if (!response.ok) { throw new Error(response.status); }
+        return response.text();
+      })
+      .then(function (markdown) {
+        if (window.marked) {
+          render(panel, markdown);
+        } else {                       // the renderer didn't load: still show the words
+          var raw = document.createElement("pre");
+          raw.className = "raw";
+          raw.textContent = markdown;
+          panel.replaceChildren(raw);
+        }
+      })
+      .catch(function () {
+        var note = document.createElement("p");
+        note.className = "loading";
+        note.textContent = "This guide didn't load. Reload the page to try again.";
+        panel.replaceChildren(note);
+      });
+  })).then(function () {
+    var open = current;
+    current = null;                    // rebuild the jump list now the headings exist
+    show(open);
+    if (location.hash.slice(1).indexOf("-") > 0) { route(true); }
+  });
+})();
+</script>
