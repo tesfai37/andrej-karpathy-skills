@@ -63,9 +63,12 @@ on Developer Mode under Settings → Advanced if you don't see it). Setting it m
 slash commands appear instantly instead of after an hour.
 
 `docker compose up -d` does the same and restarts the bot if the machine reboots.
+To give the bot a server of its own at AWS, follow [SERVER.md](SERVER.md) step by
+step.
 
 If it stops straight away, read the last lines it printed. A missing token, a
-token Discord rejected and the two intents being off each get a plain-English
+token Discord rejected, the two intents being off, a server ID that isn't a
+number, and an invite without `applications.commands` each get a plain-English
 answer saying what to fix.
 
 ---
@@ -421,7 +424,7 @@ Three shapes, **not interchangeable**:
 | --- | --- |
 | **Excel workbook** | The layout you know — sheet per role, `X` and `L` cells, plus Score, Parse and your guides. This is the one `/import` reads back, so it's a working restore. |
 | **CSV files** | Raw dump of every table, zipped. For reading, not restoring. |
-| **Raw database** | The live `.sqlite3`. Most complete: stop the bot, drop it in place of `data/unify.sqlite3`, start again. |
+| **Raw database** | The live `.sqlite3`. Most complete. It goes back the same way as the bot's own copies, below. |
 
 A weekly copy posts itself to `reports_channel` — set the day and hour with
 `report_day` and `report_hour`, or `off` to stop it.
@@ -429,9 +432,20 @@ A weekly copy posts itself to `reports_channel` — set the day and hour with
 **The bot also backs itself up.** Every day, and right before every `/import`,
 it saves a full copy of the database to `data/backups` next to the database. It
 keeps the newest 14 daily copies and 10 pre-import copies, and `/status` shows
-when the last one was made. To restore one: stop the bot, copy the backup over
-`data/unify.sqlite3`, and start it again. Each copy is the size of the database,
-so allow room for about 24 of them.
+when the last one was made. Each copy is the size of the database, so allow room
+for about 24 of them.
+
+To restore one:
+
+1. Stop the bot.
+2. In `data`, delete `unify.sqlite3-wal` and `unify.sqlite3-shm` if they are
+   there. They belong to the database you're replacing, and left in place they
+   quietly undo the restore.
+3. Copy the backup over `data/unify.sqlite3`.
+4. Start the bot and check `/status`.
+
+On the AWS server these are commands to paste: see
+[Restoring a backup](SERVER.md#restoring-a-backup).
 
 ---
 

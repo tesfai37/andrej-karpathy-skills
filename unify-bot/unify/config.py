@@ -81,8 +81,19 @@ def load_env() -> Env:
             "DISCORD_TOKEN is missing.\n"
             "Copy .env.example to .env and paste your bot token into it."
         )
+    guild_id = os.getenv("GUILD_ID", "").strip() or "0"
+    if not guild_id.isdecimal():
+        # Echo a short mistake back, never a long one: it may be the token, pasted on
+        # the wrong line, and this message ends up in screenshots.
+        shown = repr(guild_id) if len(guild_id) <= 24 else "a long piece of text"
+        raise SystemExit(
+            f"GUILD_ID in your .env file is {shown}, but it should be your server's ID: "
+            "a long number like 123456789012345678.\n"
+            "In Discord, right-click the server icon and choose Copy Server ID. If that "
+            "option is missing, turn on Developer Mode under Settings, then Advanced."
+        )
     return Env(
         token=token,
-        guild_id=int(os.getenv("GUILD_ID", "0") or 0),
+        guild_id=int(guild_id),
         db_path=os.getenv("DB_PATH", "data/unify.sqlite3"),
     )

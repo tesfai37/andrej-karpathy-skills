@@ -5,3 +5,9 @@ services:
     env_file: .env
     volumes:
       - ./data:/app/data
+    # Keep the bot's own log to about 30 MB, so months of running can't fill the disk.
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

@@ -74,6 +74,9 @@ class UnifyBot(commands.Bot):
             self.tree.copy_global_to(guild=guild)
             await self.tree.sync(guild=guild)
         else:
+            log.warning("GUILD_ID isn't set, so new or changed slash commands can take up "
+                        "to an hour to appear. Put your server's ID in .env to make them "
+                        "appear at once.")
             await self.tree.sync()
         log.info("commands synced")
 

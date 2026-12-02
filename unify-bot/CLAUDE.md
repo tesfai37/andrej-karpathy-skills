@@ -38,7 +38,7 @@ cannot hang the run.
 ## Map
 
 ```
-main.py              entry point; plain-English answers for the two usual startup failures
+main.py              entry point; plain-English answers for the usual startup failures
 unify/bot.py         UnifyBot: settings, channels, activity/problem/audit relays, error hooks
 unify/errors.py      the one path for unexpected failures (reference codes)
 unify/db.py          schema, upgrades on connect, backups
@@ -52,7 +52,9 @@ unify/data/catalog.json   seed trials and achievements
 tools/               one-off migration from the old database, and its verifier (both
                      run by the suite against a small database in the old layout)
 tests/smoke.py       every check, plus the fake Discord objects they use
-docs/                MEMBER_GUIDE.md and ADMIN_GUIDE.md: part of the product, tested
+docs/                MEMBER_GUIDE.md, ADMIN_GUIDE.md and SERVER.md (the AWS runbook):
+                     part of the product, tested
+Dockerfile, docker-compose.yml, .dockerignore   how the server runs it
 ```
 
 ## Rules the data depends on
@@ -90,6 +92,7 @@ docs/                MEMBER_GUIDE.md and ADMIN_GUIDE.md: part of the product, te
 | A kind of request | `KINDS`, `KIND_LABEL`, `KIND_EMOJI` and `apply` in `reviews.py`; `describe` and `card` in `cogs/reviewqueue.py` | |
 | Anything that changes guild data | A function in `store.py` that calls `log_action` with its undo | |
 | A test | Write `async def test_...` in `tests/smoke.py`. It is found by name; there is nothing to register. | |
+| A page in `docs/` | Add it to `DOCS` in `tests/smoke.py`, so its commands, settings and links are checked | `test_docs_match_the_bot` |
 
 Tests use `FakeBot`, `FakeMember`, `FakePost`, `FakeInteraction` and
 `FakeChannel` from `tests/smoke.py`, or `loaded_bot()` for the real bot with every
@@ -110,3 +113,13 @@ read by people.
   switch lives in `config.py` because loading a cog re-imports its module, which
   silently resets anything set on it from outside. Keep tunables out of cogs.
 - `data/` is git-ignored. Guild data, backups and `.env` never go in a commit.
+  `.dockerignore` keeps them out of the image too: compose passes `.env` in when
+  the bot starts and mounts `data/`, so a copy baked in would only hand the token
+  and every record to whoever gets the image.
+- `STOPSIGNAL SIGINT` in the Dockerfile. A container's first process ignores
+  Docker's usual SIGTERM, so Docker would wait 10 seconds and kill the bot with
+  its database open. That leaves a `-wal` file behind, and SQLite replays it over
+  any backup restored next to it, quietly undoing the restore. SIGINT closes the
+  database properly at once (`test_stopping_the_bot_closes_its_database`). Every
+  restore instruction still says to delete `-wal` and `-shm` first, for the times
+  the bot was killed some other way.

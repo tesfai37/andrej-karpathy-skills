@@ -2388,9 +2388,12 @@ async def test_nothing_fails_silently() -> None:
     import main as entry
     root = logging.getLogger()
     handlers, real_main = root.handlers[:], entry.main
+    missing_access = discord.Forbidden(SimpleNamespace(status=403, reason="Forbidden"),
+                                       {"code": 50001, "message": "Missing Access"})
     try:
         for error, fix in ((discord.LoginFailure("Improper token has been passed."), "Reset Token"),
-                           (discord.PrivilegedIntentsRequired(None), "Message Content Intent")):
+                           (discord.PrivilegedIntentsRequired(None), "Message Content Intent"),
+                           (missing_access, "applications.commands")):
             async def fails(error=error):
                 raise error
 
@@ -2408,6 +2411,41 @@ async def test_nothing_fails_silently() -> None:
     finally:
         entry.main = real_main
         root.handlers[:] = handlers
+
+    import os
+    saved = {key: os.environ.get(key) for key in ("DISCORD_TOKEN", "GUILD_ID")}
+    try:
+        os.environ["DISCORD_TOKEN"] = "a-token"
+        os.environ["GUILD_ID"] = "Unify Trials"
+        try:
+            config.load_env()
+            said = ""
+        except SystemExit as stop:
+            said = str(stop.code)
+        check("a GUILD_ID that isn't a number says what it should be and where to find it",
+              "Unify Trials" in said and "Copy Server ID" in said,
+              said.splitlines()[0] if said else "it started anyway")
+        pasted = "the-bot-token-pasted-on-the-wrong-line-by-mistake-0123456789"
+        os.environ["GUILD_ID"] = pasted
+        try:
+            config.load_env()
+            said = ""
+        except SystemExit as stop:
+            said = str(stop.code)
+        check("…and a token pasted on that line by mistake is never printed",
+              "Copy Server ID" in said and pasted[:12] not in said,
+              said.splitlines()[0] if said else "it started anyway")
+        os.environ["GUILD_ID"] = " 123456789012345678 "
+        check("…and a real server ID still works, stray spaces and all",
+              config.load_env().guild_id == 123456789012345678)
+        os.environ["GUILD_ID"] = ""
+        check("…and a blank one still means every server", config.load_env().guild_id == 0)
+    finally:
+        for key, value in saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
 
 
 async def test_every_view_and_form_is_safe() -> None:
@@ -2435,7 +2473,7 @@ async def test_every_view_and_form_is_safe() -> None:
 
 DOCS = {name: Path(__file__).resolve().parents[1] / path for name, path in (
     ("README.md", "README.md"), ("MEMBER_GUIDE.md", "docs/MEMBER_GUIDE.md"),
-    ("ADMIN_GUIDE.md", "docs/ADMIN_GUIDE.md"))}
+    ("ADMIN_GUIDE.md", "docs/ADMIN_GUIDE.md"), ("SERVER.md", "docs/SERVER.md"))}
 COMMAND_IN_CODE = re.compile(r"(?:^|\s)/([a-z]+)(?:\s+([a-z_]+)(?![a-z_:]))?")
 
 
@@ -2498,6 +2536,24 @@ async def test_docs_match_the_bot() -> None:
     admin_guide = DOCS["ADMIN_GUIDE.md"].read_text(encoding="utf-8")
     undocumented = sorted(k for k in SETTING_DEFAULTS if f"`{k}`" not in admin_guide)
     check("every setting is in the officer guide", not undocumented, ", ".join(undocumented))
+
+    def anchors(text: str) -> set[str]:
+        """The #links GitHub gives a document's headings."""
+        return {re.sub(r"[^\w\- ]", "", heading.strip().lower()).replace(" ", "-")
+                for heading in re.findall(r"^#+ (.+)$", text, re.M)}
+
+    broken = []
+    for doc, path in DOCS.items():
+        for target, anchor in re.findall(r"\]\(([^)\s#]*)#?([^)\s]*)\)",
+                                         path.read_text(encoding="utf-8")):
+            if "://" in target:
+                continue
+            linked = path.parent / target if target else path
+            if not linked.is_file() or (
+                    anchor and anchor not in anchors(linked.read_text(encoding="utf-8"))):
+                broken.append(f"{doc} links to {target}#{anchor}".rstrip("#"))
+    check("every link from one guide to another leads somewhere real",
+          not broken, "; ".join(broken))
 
 
 async def test_migration_from_the_old_bot() -> None:
@@ -2587,6 +2643,63 @@ async def test_migration_from_the_old_bot() -> None:
         alarmed = await asyncio.to_thread(tool, "tools/verify_migration.py", old_path, new_path)
         check("…and the verifier raises the alarm over a mark that did not come across",
               "OVERALL: still a gap" in alarmed.stdout)
+
+
+async def test_stopping_the_bot_closes_its_database() -> None:
+    """Docker stops the bot with SIGINT (STOPSIGNAL in the Dockerfile), and the bot
+    has to close its database and exit at once. Killed with the database open, it
+    leaves a -wal file behind, which quietly undoes a backup restored over it."""
+    print("\nstopping the bot")
+    import os
+    import signal
+    import subprocess
+    import textwrap
+    root = Path(__file__).resolve().parents[1]
+    check("Docker stops the bot with SIGINT, the signal it answers",
+          "\nSTOPSIGNAL SIGINT\n" in (root / "Dockerfile").read_text(encoding="utf-8"))
+    if os.name == "nt":
+        print("  (the rest needs POSIX signals, so it is skipped on Windows)")
+        return
+    # The real entry point, with only the Discord connection left out.
+    script = textwrap.dedent("""
+        import asyncio
+        import main
+        from unify.bot import UnifyBot
+
+        async def start(self, token):
+            await self.db.connect()
+            await self.db.run("CREATE TABLE IF NOT EXISTS probe(x)")
+            await self.db.run("INSERT INTO probe VALUES(1)")
+            print("running", flush=True)
+            await asyncio.sleep(3600)
+
+        UnifyBot.start = start
+        main.run()
+        """)
+    with tempfile.TemporaryDirectory() as tmp:
+        env = {**os.environ, "DISCORD_TOKEN": "x", "GUILD_ID": "",
+               "DB_PATH": f"{tmp}/unify.sqlite3"}
+        bot = subprocess.Popen([sys.executable, "-c", script], cwd=root, env=env, text=True,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            running = await asyncio.to_thread(bot.stdout.readline)
+            bot.send_signal(signal.SIGINT)
+            asked = time.monotonic()
+            try:        # Docker gives up after 10 seconds; a bot still open at 15 has failed
+                _, err = await asyncio.to_thread(bot.communicate, timeout=15)
+            except subprocess.TimeoutExpired:
+                bot.kill()
+                _, err = await asyncio.to_thread(bot.communicate)
+            took = time.monotonic() - asked
+        finally:
+            if bot.poll() is None:
+                bot.kill()
+        left = sorted(p.name for p in Path(tmp).iterdir())
+    check("…and on SIGINT it closes its database and exits well inside Docker's 10 seconds",
+          running.strip() == "running" and bot.returncode == 0 and took < 10
+          and left == ["unify.sqlite3"],
+          f"exit {bot.returncode} after {took:.1f}s, files {left}"
+          + (f": {err.strip()[-200:]}" if bot.returncode else ""))
 
 
 async def run_test(fn) -> None:

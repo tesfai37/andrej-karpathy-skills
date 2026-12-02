@@ -65,7 +65,8 @@ python main.py
 You should see `logged in as Unify#1234`. Leave it running.
 
 > **Prefer Docker?** `docker compose up -d` does the same thing, and restarts the
-> bot automatically if the machine reboots.
+> bot automatically if the machine reboots. To run it on a server of its own at
+> AWS, follow [docs/SERVER.md](docs/SERVER.md).
 
 ### 4. Run `/setup` in Discord
 
@@ -308,7 +309,7 @@ correctly.
 | --- | --- |
 | **Excel workbook** | The layout you already know — a sheet per role, `X` and `L` cells, plus Score, Parse and your `/guide` entries. This is the one `/import` reads back, so it is a working restore. |
 | **CSV files** | A raw dump of every table, one file per table, zipped. For looking at, not for restoring. |
-| **Raw database** | The live `.sqlite3` file. The most complete backup — stop the bot, drop it in place of `data/unify.sqlite3`, start again. |
+| **Raw database** | The live `.sqlite3` file. The most complete backup. It goes back the same way as the bot's own backups, below. |
 
 The workbook round trip is covered by the test suite: export a database, read it
 back into an empty one, and confirm the members, clears, legacy marks, Discord
@@ -321,7 +322,9 @@ without the bosses it needs, the import fills those in. Your current file has
 **The bot also backs itself up**, every day and right before every import, into
 `data/backups` next to the database. It keeps the newest 14 daily and 10
 pre-import copies, and `/status` says when the last one was made. To restore:
-stop the bot, copy a backup over `data/unify.sqlite3`, start it again.
+stop the bot, delete `unify.sqlite3-wal` and `unify.sqlite3-shm` from `data` if
+they are there, copy a backup over `data/unify.sqlite3`, and start it again.
+Skip the delete and the restore is quietly undone.
 
 ---
 

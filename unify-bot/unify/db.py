@@ -239,7 +239,9 @@ class Database:
         """A full copy of the database in data/backups, consistent even while the bot
         is running. Only the newest `keep` copies with this label are kept.
 
-        Restoring is: stop the bot, copy one over data/unify.sqlite3, start it."""
+        Restoring is: stop the bot, delete unify.sqlite3-wal and unify.sqlite3-shm
+        if they exist (left in place, SQLite replays them over the copy and quietly
+        undoes the restore), copy one over data/unify.sqlite3, start it."""
         folder = self.backup_folder
         folder.mkdir(parents=True, exist_ok=True)
         stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d-%H%M%S-%f")   # sorts by time

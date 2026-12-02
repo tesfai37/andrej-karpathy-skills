@@ -1,0 +1,7 @@
+# Never bake secrets or guild data into the image. docker compose passes .env in
+# at run time and mounts data/ as a volume, so neither belongs in a layer: a
+# copy here would leak the bot token and every record to anyone with the image.
+.env
+data/
+**/__pycache__
+*.pyc
